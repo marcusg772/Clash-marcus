@@ -1,0 +1,168 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no" />
+<title>Clash Marcus</title>
+
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Clash Marcus">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#0a4fff">
+
+<link rel="apple-touch-startup-image" href="splash-640x1136.png"
+      media="(device-width: 320px) and (device-height: 568px) and (-webkit-device-pixel-ratio: 2)" />
+<link rel="apple-touch-startup-image" href="splash-750x1334.png"
+      media="(device-width: 375px) and (device-height: 667px) and (-webkit-device-pixel-ratio: 2)" />
+<link rel="apple-touch-startup-image" href="splash-1242x2208.png"
+      media="(device-width: 414px) and (device-height: 736px) and (-webkit-device-pixel-ratio: 3)" />
+<link rel="apple-touch-startup-image" href="splash-1125x2436.png"
+      media="(device-width: 375px) and (device-height: 812px) and (-webkit-device-pixel-ratio: 3)" />
+<link rel="apple-touch-startup-image" href="splash-828x1792.png"
+      media="(device-width: 414px) and (device-height: 896px) and (-webkit-device-pixel-ratio: 2)" />
+<link rel="apple-touch-startup-image" href="splash-1242x2688.png"
+      media="(device-width: 414px) and (device-height: 896px) and (-webkit-device-pixel-ratio: 3)" />
+<link rel="apple-touch-startup-image" href="splash-1536x2048.png"
+      media="(device-width: 768px) and (device-height: 1024px) and (-webkit-device-pixel-ratio: 2)" />
+<link rel="apple-touch-startup-image" href="splash-1668x2224.png"
+      media="(device-width: 834px) and (device-height: 1112px) and (-webkit-device-pixel-ratio: 2)" />
+<link rel="apple-touch-startup-image" href="splash-2048x2732.png"
+      media="(device-width: 1024px) and (device-height: 1366px) and (-webkit-device-pixel-ratio: 2)" />
+
+<style>
+  body {{margin:0;font-family:system-ui,Arial;background:#0a4fff;color:#eaf4ff;display:flex;flex-direction:column;align-items:center;height:100vh;overflow:hidden;touch-action:none}}
+  #arena {{background:#04132b;box-shadow:0 5px 20px rgba(0,0,0,0.6);border-radius:10px;display:block}}
+  #ui {{display:flex;justify-content:center;gap:8px;padding:8px;background:rgba(0,0,0,0.18);width:100%;position:fixed;bottom:0;left:0}}
+  .card {{flex:1;padding:12px 0;border-radius:10px;background:rgba(255,255,255,0.06);cursor:pointer;font-size:16px;text-align:center;user-select:none}}
+  .card.selected {{outline:3px solid rgba(255,255,255,0.14)}}
+  #status {{position:fixed;top:6px;right:8px;font-size:14px;color:#bcd;background:rgba(0,0,0,0.18);padding:6px 8px;border-radius:8px}}
+</style>
+</head>
+<body>
+<canvas id="arena" width="900" height="400"></canvas>
+<div id="status">Connecting...</div>
+<div id="ui">
+  <div class="card" data-card="melee">Knight (3)</div>
+  <div class="card" data-card="archer">Gunner (3)</div>
+  <div class="card" data-card="tank">Juggernaut (5)</div>
+</div>
+
+<script>
+(function(){
+  const canvas = document.getElementById('arena');
+  const ctx = canvas.getContext('2d');
+  const cards = document.querySelectorAll('.card');
+  let selectedCard = null;
+  let side = null;
+  let ws = null;
+  let resources = { gold:0 };
+  let latestState = { units:[], towers:[] };
+  let matchFound = false;
+
+  function resizeCanvas() {
+    const scale = Math.min(window.innerWidth / 900, (window.innerHeight-120) / 400);
+    canvas.style.transform = "scale(" + scale + ")";
+    canvas.style.transformOrigin = 'top center';
+  }
+  window.addEventListener('resize', resizeCanvas);
+  resizeCanvas();
+
+  function connect() {
+    const protocol = location.protocol === 'https:' ? 'wss' : 'ws';
+    ws = new WebSocket(protocol + '://' + location.host);
+    ws.onopen = ()=> setStatus('Connected — waiting for match...');
+    ws.onmessage = (ev) => {
+      const msg = JSON.parse(ev.data);
+      if (msg.type === 'welcome') { /* id */ }
+      else if (msg.type === 'matched') { side = msg.side; matchFound = true; setStatus('Matched — ' + (side===0?'Left':'Right')); }
+      else if (msg.type === 'state') { latestState = msg; }
+      else if (msg.type === 'resources') { resources.gold = msg.gold; setStatus('Gold: ' + msg.gold); }
+      else if (msg.type === 'spawn_rejected') { flashStatus('Not enough gold'); }
+      else if (msg.type === 'game_over') { alert(msg.winner===side ? 'You win!' : 'You lose.'); location.reload(); }
+      else if (msg.type === 'opponent_left') { alert('Opponent left.'); location.reload(); }
+    };
+    ws.onclose = ()=> setStatus('Disconnected');
+  }
+  connect();
+
+  cards.forEach(el => {
+    el.addEventListener('pointerdown', () => {
+      cards.forEach(c=>c.classList.remove('selected'));
+      selectedCard = el.dataset.card;
+      el.classList.add('selected');
+    });
+  });
+
+  canvas.addEventListener('pointerdown', (e) => {
+    if (!selectedCard) { flashStatus('Select a card'); return; }
+    const rect = canvas.getBoundingClientRect();
+    const scaleX = canvas.width / rect.width;
+    const scaleY = canvas.height / rect.height;
+    const x = (e.clientX - rect.left) * scaleX;
+    const y = (e.clientY - rect.top) * scaleY;
+    sendSpawn(selectedCard, x, y);
+  });
+
+  function sendSpawn(card, x, y) {
+    if (!matchFound) return;
+    const costMap = { melee:3, archer:3, tank:5 };
+    const cost = costMap[card] || 99;
+    if (resources.gold < cost) { flashStatus('Not enough gold'); return; }
+    ws.send(JSON.stringify({ type:'spawn', side, card, x, y }));
+  }
+
+  function setStatus(t) { document.getElementById('status').innerText = t; }
+  function flashStatus(t) { setStatus(t); setTimeout(()=>setStatus('Gold: ' + resources.gold), 900); }
+
+  function render() {
+    ctx.clearRect(0,0,canvas.width,canvas.height);
+    ctx.fillStyle = '#051735';
+    ctx.fillRect(0,0,canvas.width,canvas.height);
+    ctx.fillStyle = 'rgba(255,255,255,0.02)';
+    ctx.fillRect(canvas.width/2 - 6, 0, 12, canvas.height);
+    for (let t of latestState.towers || []) {
+      ctx.save();
+      ctx.fillStyle = (t.side===side) ? '#2ec4b6' : '#ff6b6b';
+      ctx.beginPath(); ctx.arc(t.x, t.y, 28, 0, Math.PI*2); ctx.fill();
+      ctx.fillStyle = '#222'; ctx.fillRect(t.x-32, t.y+34, 64, 8);
+      ctx.fillStyle = '#4caf50'; ctx.fillRect(t.x-32, t.y+34, 64*(t.hp/30), 8);
+      ctx.restore();
+    }
+    for (let u of latestState.units || []) {
+      ctx.save();
+      ctx.translate(u.x, u.y);
+      ctx.fillStyle = (u.owner===side) ? '#9ad0ff' : '#ffb3b3';
+      if (u.type === 'melee') {
+        ctx.beginPath(); ctx.arc(0,0,10,0,Math.PI*2); ctx.fill();
+        ctx.fillStyle = '#123';
+        ctx.fillRect(-6, -4, 12, 6);
+      } else if (u.type === 'tank') {
+        ctx.fillStyle = (u.owner===side)?'#7fb3ff':'#ff9999';
+        ctx.fillRect(-12,-10,24,20);
+      } else if (u.type === 'archer') {
+        ctx.beginPath(); ctx.moveTo(-10,8); ctx.lineTo(10,0); ctx.lineTo(-10,-8); ctx.closePath(); ctx.fill();
+      }
+      ctx.fillStyle = '#111'; ctx.fillRect(-14, -18, 28, 5);
+      ctx.fillStyle = '#76e0a1';
+      const maxhp = (u.type==='tank'?14:(u.type==='melee'?6:4));
+      const pct = Math.max(0, u.hp / maxhp);
+      ctx.fillRect(-14, -18, 28 * pct, 5);
+      ctx.restore();
+    }
+    requestAnimationFrame(render);
+  }
+  render();
+
+  setInterval(()=>{ setStatus('Gold: ' + resources.gold); }, 500);
+})();
+</script>
+
+<script>
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('/sw.js').catch(e=>console.error(e));
+}
+</script>
+</body>
+</html>
